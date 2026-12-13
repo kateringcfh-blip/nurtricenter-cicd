@@ -1,0 +1,108 @@
+# CI - se ejecuta al abrir/actualizar un Pull Request hacia main o develop, o cuando se solicita un review.
+# 1. Compila y corre los tests unitarios de cada microservicio (con cobertura).
+# 2. Analiza el codigo en SonarCloud e importa el reporte de code coverage.
+name: Build (CI)
+
+on:
+  pull_request:
+    branches: [main, develop]
+    types: [opened, synchronize, reopened, review_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-test:
+    name: Build y tests - ${{ matrix.servicio }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - servicio: ms-pacientes-evaluacion
+            ruta: katering/ms-pacientes-evaluacion
+            solucion: MsPacientesEvaluacion.sln
+            tests: MsPacientesEvaluacion.Tests/MsPacientesEvaluacion.Tests.csproj
+          - servicio: ms-produccion-alimentos
+            ruta: katering/ms-produccion-alimentos
+            solucion: MsProduccionAlimentos.sln
+            tests: MsProduccionAlimentos.Tests/MsProduccionAlimentos.Tests.csproj
+    defaults:
+      run:
+        working-directory: ${{ matrix.ruta }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compilar
+        run: dotnet build ${{ matrix.solucion }} --configuration Release
+
+      - name: Tests unitarios con cobertura
+        run: |
+          dotnet test ${{ matrix.tests }} --configuration Release --no-build \
+            --collect:"XPlat Code Coverage;Format=opencover" --results-directory TestResults
+
+      - name: Publicar reporte de cobertura
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.servicio }}
+          path: ${{ matrix.ruta }}/TestResults/**/coverage.opencover.xml
+          retention-days: 7
+
+  sonarcloud:
+    name: Analisis SonarCloud (codigo + coverage)
+    needs: build-test
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORG: ${{ vars.SONAR_ORG || 'kateringcfh-blip' }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY || 'kateringcfh-blip_nurtricenter-cicd' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Instalar Java 17 (lo requiere el scanner)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - name: Instalar .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Instalar SonarScanner para .NET
+        run: dotnet tool install --global dotnet-sonarscanner
+
+      - name: Analisis SonarCloud
+        run: |
+          dotnet-sonarscanner begin \
+            /k:"$SONAR_PROJECT_KEY" /o:"$SONAR_ORG" \
+            /d:sonar.token="$SONAR_TOKEN" \
+            /d:sonar.host.url="https://sonarcloud.io" \
+            /d:sonar.cs.opencover.reportsPaths="**/TestResults/**/coverage.opencover.xml" \
+            /d:sonar.exclusions="**/Migrations/**,**/node_modules/**,deploy/**" \
+            /d:sonar.coverage.exclusions="**/*Tests/**,**/Migrations/**,**/Program.cs"
+
+          dotnet build katering/ms-pacientes-evaluacion/MsPacientesEvaluacion.sln -c Release
+          dotnet build katering/ms-produccion-alimentos/MsProduccionAlimentos.sln -c Release
+
+          for proyecto in \
+            katering/ms-pacientes-evaluacion/MsPacientesEvaluacion.Tests/MsPacientesEvaluacion.Tests.csproj \
+            katering/ms-produccion-alimentos/MsProduccionAlimentos.Tests/MsProduccionAlimentos.Tests.csproj; do
+            dotnet test "$proyecto" -c Release --no-build \
+              --collect:"XPlat Code Coverage;Format=opencover" --results-directory "$(dirname "$proyecto")/TestResults"
+          done
+
+          dotnet-sonarscanner end /d:sonar.token="$SONAR_TOKEN"

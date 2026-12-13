@@ -1,0 +1,114 @@
+# Release (CD) - se ejecuta SOLO con un push a main (merge de un Pull Request aprobado).
+# Job 1 "compilacion": compila los microservicios y corre sus tests unitarios.
+# Job 2 "release": construye las imagenes Docker, las publica en Docker Hub, entra por SSH a la
+#                  maquina virtual en Azure, relanza el sistema y ejecuta el monitoreo post-release.
+name: Release (CD)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-produccion
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  compilacion:
+    name: Compilacion y tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compilar microservicios
+        run: |
+          dotnet build katering/ms-pacientes-evaluacion/MsPacientesEvaluacion.sln -c Release
+          dotnet build katering/ms-produccion-alimentos/MsProduccionAlimentos.sln -c Release
+
+      - name: Tests unitarios
+        run: |
+          dotnet test katering/ms-pacientes-evaluacion/MsPacientesEvaluacion.Tests/MsPacientesEvaluacion.Tests.csproj -c Release --no-build
+          dotnet test katering/ms-produccion-alimentos/MsProduccionAlimentos.Tests/MsProduccionAlimentos.Tests.csproj -c Release --no-build
+
+  release:
+    name: Release en la maquina virtual (Azure)
+    needs: compilacion
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag de la release (sha corto del commit)
+        run: echo "IMAGE_TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Login en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Construir y publicar imagenes en Docker Hub
+        run: |
+          publicar() {
+            local nombre="$1" contexto="$2"
+            local imagen="$DOCKERHUB_USER/nurtricenter-$nombre"
+            echo "::group::$nombre"
+            docker build -t "$imagen:$IMAGE_TAG" -t "$imagen:latest" "$contexto"
+            docker push --all-tags "$imagen"
+            echo "::endgroup::"
+          }
+          publicar ms-pacientes-evaluacion  katering/ms-pacientes-evaluacion
+          publicar ms-produccion-alimentos  katering/ms-produccion-alimentos
+
+      - name: Configurar SSH hacia la VM
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/vm_key
+          chmod 600 ~/.ssh/vm_key
+          ssh-keyscan -T 15 -H "$VM_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copiar archivos de despliegue a la VM (SCP)
+        run: |
+          ssh -i ~/.ssh/vm_key "$VM_USER@$VM_HOST" "mkdir -p ~/nurtricenter"
+          scp -i ~/.ssh/vm_key deploy/compose.prod.yml deploy/deploy.sh deploy/monitor.sh "$VM_USER@$VM_HOST:~/nurtricenter/"
+
+      - name: Release por SSH (docker compose pull + up)
+        env:
+          DOZZLE_PASSWORD: ${{ secrets.DOZZLE_PASSWORD }}
+        run: |
+          ssh -i ~/.ssh/vm_key "$VM_USER@$VM_HOST" \
+            "IMAGE_TAG=$IMAGE_TAG DOCKERHUB_USER=$DOCKERHUB_USER DOZZLE_PASSWORD='$DOZZLE_PASSWORD' bash ~/nurtricenter/deploy.sh"
+
+      - name: Monitoreo post-release (estado, recursos, health y logs)
+        run: |
+          ssh -i ~/.ssh/vm_key "$VM_USER@$VM_HOST" \
+            "IMAGE_TAG=$IMAGE_TAG DOCKERHUB_USER=$DOCKERHUB_USER bash ~/nurtricenter/monitor.sh"
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "### Release \`$IMAGE_TAG\`"
+            echo "- ms-pacientes-evaluacion: http://$VM_HOST:5144/health"
+            echo "- ms-produccion-alimentos: http://$VM_HOST:5234/health"
+            echo "- Logs y monitoreo (Dozzle): http://$VM_HOST:8888"
+            echo "- Consul: http://$VM_HOST:8500"
+            echo "- RabbitMQ: http://$VM_HOST:15672"
+          } >> "$GITHUB_STEP_SUMMARY"

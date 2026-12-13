@@ -1,0 +1,9 @@
+#cloud-config
+# Pegar en Azure al crear la VM: pestana "Advanced" > "Custom data".
+# Instala Docker + Docker Compose y deja al usuario azureuser en el grupo docker.
+package_update: true
+runcmd:
+  - curl -fsSL https://get.docker.com | sh
+  - usermod -aG docker azureuser
+  - mkdir -p /home/azureuser/nurtricenter
+  - chown -R azureuser:azureuser /home/azureuser/nurtricenter

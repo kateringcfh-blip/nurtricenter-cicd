@@ -1,0 +1,134 @@
+# Microservicios de Katering (NUR-TRICENTER) en la maquina virtual de produccion (Azure).
+# No se compila nada en el servidor: se usan las imagenes que el workflow de Release publico
+# en Docker Hub con el tag del commit (IMAGE_TAG). Lo ejecuta deploy/deploy.sh.
+#
+# Puertos publicos: 5144 (ms-pacientes-evaluacion), 5234 (ms-produccion-alimentos),
+# 8888 (Dozzle: logs y monitoreo), 8500 (Consul UI) y 15672 (RabbitMQ UI).
+# Las bases de datos SQL Server NO publican puertos: solo se alcanzan desde la red interna.
+name: nurtricenter
+
+services:
+  # ---------------- Infraestructura compartida ----------------
+  consul:
+    image: hashicorp/consul:1.20
+    container_name: consul
+    command: agent -dev -client=0.0.0.0 -ui
+    ports:
+      - "8500:8500"
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------- Katering: ms-pacientes-evaluacion ----------------
+  pacientes_db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${PACIENTES_DB_PASSWORD:-Dev2026Pass!}
+      MSSQL_MEMORY_LIMIT_MB: "1024"
+    volumes:
+      - pacientes_sqlserver_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  pacientes_api:
+    image: ${DOCKERHUB_USER:?falta DOCKERHUB_USER}/nurtricenter-ms-pacientes-evaluacion:${IMAGE_TAG:?falta IMAGE_TAG}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__PacientesConnection: Server=pacientes_db,1433;Database=NurTricenterPacientes;User Id=sa;Password=${PACIENTES_DB_PASSWORD:-Dev2026Pass!};TrustServerCertificate=True
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+      Jwt__Secret: ${JWT_SECRET:-nurtricenter-secreto-compartido-2026}
+      ServiceDiscovery__ServiceDiscoveryAddress: http://consul:8500
+      ServiceDiscovery__Host: ""
+      ServiceDiscovery__Port: "8080"
+      ServiceDiscovery__ServiceId: pacientes
+      # Version desplegada (sha corto del commit); la muestra GET /health.
+      APP_VERSION: ${IMAGE_TAG}
+    ports:
+      - "5144:8080"
+    depends_on:
+      pacientes_db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---------------- Katering: ms-produccion-alimentos ----------------
+  produccion_db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${PRODUCCION_DB_PASSWORD:-Dev2026Pass!}
+      MSSQL_MEMORY_LIMIT_MB: "1024"
+    volumes:
+      - produccion_sqlserver_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  produccion_api:
+    image: ${DOCKERHUB_USER}/nurtricenter-ms-produccion-alimentos:${IMAGE_TAG}
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Server=produccion_db,1433;Database=NurTricenterProduccion;User Id=sa;Password=${PRODUCCION_DB_PASSWORD:-Dev2026Pass!};TrustServerCertificate=True
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: ${RABBITMQ_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_PASSWORD:-guest}
+      Jwt__Secret: ${JWT_SECRET:-nurtricenter-secreto-compartido-2026}
+      ServiceDiscovery__ServiceDiscoveryAddress: http://consul:8500
+      ServiceDiscovery__Host: ""
+      ServiceDiscovery__Port: "8080"
+      ServiceDiscovery__ServiceId: produccion
+      APP_VERSION: ${IMAGE_TAG}
+    ports:
+      - "5234:8080"
+    depends_on:
+      produccion_db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---------------- Monitoreo ----------------
+  # Dozzle: visor web de logs en tiempo real y uso de CPU/memoria de cada contenedor.
+  dozzle:
+    image: amir20/dozzle:latest
+    container_name: dozzle
+    environment:
+      DOZZLE_AUTH_PROVIDER: ${DOZZLE_AUTH_PROVIDER:-none}
+      DOZZLE_ENABLE_ACTIONS: "false"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./dozzle:/data
+    ports:
+      - "8888:8080"
+    restart: unless-stopped
+
+volumes:
+  pacientes_sqlserver_data:
+  produccion_sqlserver_data:

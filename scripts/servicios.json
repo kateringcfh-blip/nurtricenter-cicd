@@ -1,0 +1,17 @@
+{
+	"dotnet": [
+		{
+			"nombre": "ms-pacientes-evaluacion",
+			"ruta": "katering/ms-pacientes-evaluacion",
+			"sdk": "8",
+			"unitTests": ["MsPacientesEvaluacion.Tests/MsPacientesEvaluacion.Tests.csproj"]
+		},
+		{
+			"nombre": "ms-produccion-alimentos",
+			"ruta": "katering/ms-produccion-alimentos",
+			"sdk": "8",
+			"unitTests": ["MsProduccionAlimentos.Tests/MsProduccionAlimentos.Tests.csproj"]
+		}
+	],
+	"python": []
+}

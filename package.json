@@ -1,0 +1,13 @@
+{
+	"name": "nurtricenter-cicd",
+	"private": true,
+	"description": "Hooks de Git (Husky + lint-staged) para todos los microservicios de NUR-TRICENTER",
+	"scripts": {
+		"prepare": "husky",
+		"test:unit": "node scripts/pre-commit-tests.js --todos"
+	},
+	"devDependencies": {
+		"husky": "^9.1.7",
+		"lint-staged": "^15.2.10"
+	}
+}
