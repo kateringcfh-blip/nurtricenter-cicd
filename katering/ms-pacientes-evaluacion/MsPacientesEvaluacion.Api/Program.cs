@@ -117,7 +117,12 @@ app.UseAuthorization();
 
 // Lo consulta Consul (Service Discovery) para saber si esta instancia sigue viva.
 // Queda público a propósito: Consul le pega directo, sin token.
-app.MapGet("/health", () => Results.Ok(new { estado = "Healthy" }));
+app.MapGet("/health", () => Results.Ok(new
+{
+    estado = "Healthy",
+    // Version desplegada por el Release (sha corto del commit); "local" fuera de la VM.
+    version = Environment.GetEnvironmentVariable("APP_VERSION") ?? "local",
+}));
 
 app.MapControllers();
 app.Run();

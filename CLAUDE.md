@@ -1,6 +1,6 @@
 # CLAUDE.md — NUR-TRICENTER CI/CD (microservicios de Katering)
 
-Contexto para asistentes de IA. El ciclo CI/CD de este repositorio se implementó con apoyo de Claude.
+Guía del proyecto para asistentes de IA (Claude Code u otros): estructura, reglas y flujo CI/CD.
 
 ## Estructura
 - 2 microservicios .NET 8 en `katering/` (ver README.md). Cada uno conserva su README,
